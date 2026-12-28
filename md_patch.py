@@ -247,13 +247,53 @@ def buildEmmAlgReject(pc, allocCave, romBlob, syms):
     hook = NanoMips.bc(pc, caveVa)
     return [(caveVa, cave), (pc, hook)]
 
+def buildErrcPagingLenBound(pc, allocCave, romBlob, syms):
+    caveVa = allocCave(pc, 20)
+    cave = (
+        NanoMips.li16u("a3", 0xFFFF)
+        + NanoMips.bgeuc(caveVa + 4, "a3", "a0", caveVa + 12)
+        + bytes.fromhex("8010231fc33330ff")
+        + NanoMips.bc(caveVa + 16, pc + 4)
+    )
+    hook = NanoMips.bc(pc, caveVa)
+    return [(caveVa, cave), (pc, hook)]
+
+
+def buildCsnDecodeNullAbort(pc, allocCave, romBlob, syms):
+    csnMemAllocVa, _ = syms["csnMemAlloc"]
+    csnDecodeStart, _ = syms["CsnDecodeAlloc"]
+    abortVa = csnDecodeStart + 0x58
+    abortOff = abortVa - 0x90000000
+    if romBlob[abortOff : abortOff + 4] != bytes.fromhex("a0104492"):
+        raise ValueError("csnDecode abort mismatch")
+    caveVa = allocCave(pc, 16)
+    cave = (
+        NanoMips.bc(caveVa, csnMemAllocVa, link=True)
+        + bytes.fromhex("06ba9010")
+        + NanoMips.bc(caveVa + 8, abortVa)
+        + NanoMips.bc(caveVa + 12, pc + 4)
+    )
+    hook = NanoMips.bc(pc, caveVa)
+    return [(caveVa, cave), (pc, hook)]
 
 def buildInline(rawBytes):
     def builder(pc, allocCave, romBlob, syms):
         return [(pc, rawBytes)]
     return builder
 
+def buildBcOffset(symbolName, targetDelta, expectTargetHex):
+    expTarget = bytes.fromhex(expectTargetHex)
 
+    def builder(pc, allocCave, romBlob, syms):
+        symStart, _ = syms[symbolName]
+        targetVa = symStart + targetDelta
+        targetOff = targetVa - 0x90000000
+        if romBlob[targetOff : targetOff + len(expTarget)] != expTarget:
+            raise ValueError(f"target mismatch {symbolName}+{targetDelta:#x}")
+        return [(pc, NanoMips.bc(pc, targetVa))]
+
+    return builder
+    
 examplePatches = [
     {
         "name": "csnNullGuard",
@@ -270,11 +310,32 @@ examplePatches = [
         "build": buildCsnSizeBound,
     },
     {
+        "name": "csnDecodeNullAbortA",
+        "symbol": "CsnDecodeAlloc",
+        "delta": 0x1A,
+        "expect": "002ab804",
+        "build": buildCsnDecodeNullAbort,
+    },
+    {
+        "name": "csnDecodeNullAbortB",
+        "symbol": "CsnDecodeAlloc",
+        "delta": 0x40,
+        "expect": "002a9204",
+        "build": buildCsnDecodeNullAbort,
+    },
+    {
         "name": "errcLenBound",
         "symbol": "errc_asn1_decoder",
         "delta": 0x04,
         "expect": "73330412",
         "build": buildErrcLenBound,
+    },
+    {
+        "name": "errcPagingLenBound",
+        "symbol": "errc_lcel_paging_asn1_decoder",
+        "delta": 0x02,
+        "expect": "c33330ff",
+        "build": buildErrcPagingLenBound,
     },
     {
         "name": "nrrcLenBound",
@@ -335,6 +396,97 @@ examplePatches = [
         "delta": 0x3E,
         "expect": "13f2",
         "build": buildInline(bytes.fromhex("12f2")),
+    },
+    {
+        "name": "lteMdtDisable",
+        "symbol": "errc_rcm_any_chk_sbp_lte_mdt_supported",
+        "delta": 0x00,
+        "expect": "e0004466",
+        "build": buildInline(bytes.fromhex("8010e0db")),
+    },
+    {
+        "name": "mbmsMdtDisable",
+        "symbol": "errc_rcm_any_chk_mbms_mdt_supported",
+        "delta": 0x00,
+        "expect": "eb607215",
+        "build": buildInline(bytes.fromhex("8010e0db")),
+    },
+    {
+        "name": "loggedMdtLocDisable",
+        "symbol": "mob_chk_location_valid_logged_mdt",
+        "delta": 0x00,
+        "expect": "131e0b62",
+        "build": buildInline(bytes.fromhex("8010e0db")),
+    },
+    {
+        "name": "immedMdtLocDisable",
+        "symbol": "mob_chk_location_valid_immediate_mdt",
+        "delta": 0x00,
+        "expect": "121e0b62",
+        "build": buildInline(bytes.fromhex("8010e0db")),
+    },
+    {
+        "name": "lppNetCapClear",
+        "symbol": "ue_network_cap_set_lpp_capability",
+        "delta": 0x0E,
+        "expect": "0aba",
+        "build": buildInline(bytes.fromhex("8010")),
+    },
+    {
+        "name": "lppPosCapZero",
+        "symbol": "lpp_init_ue_positioning_capability",
+        "delta": 0x2C,
+        "expect": "ff2b7bfd81d3",
+        "build": buildInline(bytes.fromhex("80108010e010")),
+    },
+    {
+        "name": "lppExtCommonZero",
+        "symbol": "lpp_ext_init_ue_capability",
+        "delta": 0x28,
+        "expect": "81d3",
+        "build": buildInline(bytes.fromhex("e010")),
+    },
+    {
+        "name": "lppExtMaskZero",
+        "symbol": "lpp_ext_init_ue_capability",
+        "delta": 0x36,
+        "expect": "8fd3",
+        "build": buildInline(bytes.fromhex("e010")),
+    },
+    {
+        "name": "lppExtGnssHaSkip",
+        "symbol": "lpp_ext_init_ue_capability",
+        "delta": 0x40,
+        "expect": "ff2bd1fe",
+        "build": buildInline(bytes.fromhex("80108010")),
+    },
+    {
+        "name": "lppExtSrnSkip",
+        "symbol": "lpp_ext_init_ue_capability",
+        "delta": 0x44,
+        "expect": "ff2b47ff",
+        "build": buildInline(bytes.fromhex("80108010")),
+    },
+    {
+        "name": "lppExtSensorZero",
+        "symbol": "lpp_ext_init_sensor_support_capability",
+        "delta": 0x1A,
+        "expect": "01d3",
+        "build": buildInline(bytes.fromhex("c010")),
+    },
+    {
+        "name": "errcEcidReject",
+        "symbol": "errc_mob_rpt_ecid_req_hdlr",
+        "delta": 0x0A,
+        "expect": "e1600020",
+        "build": buildBcOffset("errc_mob_rpt_ecid_req_hdlr", 0x90, "0c7e83d2"),
+    },
+    {
+        "name": "errcOtdoaReject",
+        "symbol": "errc_mob_rpt_otdoa_req_hdlr",
+        "delta": 0x02,
+        "expect": "6b62ba3f5195",
+        "build": buildBcOffset("errc_mob_rpt_otdoa_req_hdlr", 0xEA, "81d28010"),
     },
 ]
 
